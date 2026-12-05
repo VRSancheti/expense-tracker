@@ -1,0 +1,60 @@
+# Save as .github/workflows/deploy-mockups.yml
+# Builds design/mockups and publishes it to GitHub Pages on every push that touches it,
+# from any branch (so Claude's design PR branches show up too). The latest push wins.
+name: Deploy design mockups
+
+on:
+  push:
+    paths:
+      - "design/mockups/**"
+      - "design/database.md"
+      - ".github/workflows/deploy-mockups.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: design/mockups
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: npm ci || npm install
+
+      - name: Build
+        run: npm run build
+        env:
+          BASE_PATH: /${{ github.event.repository.name }}/
+          VITE_BRANCH: ${{ github.ref_name }}
+          VITE_COMMIT: ${{ github.sha }}
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: design/mockups/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
