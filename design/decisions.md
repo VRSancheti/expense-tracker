@@ -3,6 +3,8 @@
 The reviewer answered the design questions on 05 Dec 2026, accepting the recommended answers
 except where noted below.
 
+An independent design review on 06 Dec 2026 led to D37–D44 and changes to D10 and D28.
+
 ## Decisions
 
 | # | Decision | Reason |
@@ -16,7 +18,7 @@ except where noted below.
 | D7 | **Deleting a category with expenses asks where to move them** (default Other); the database blocks deleting a category that still has expenses. | No expense is ever left without a category or deleted by accident. |
 | D8 | **No category archiving.** | Delete-and-move covers the need; less complexity. |
 | D9 | **Amount: more than ₹0, at most ₹1 crore, up to 2 decimals**, stored as integer paise (`Int`). | Paise rule from the brief; ₹1 crore (10⁹ paise) fits a 32-bit integer and covers any personal expense. |
-| D10 | **Future dates allowed, up to 1 year ahead.** | Lets users log planned payments (e.g. next month's rent) while catching typos like 2062. |
+| D10 | **Dates from 1 Jan 2000 to 1 year ahead.** The floor is also a database check. | Future dates let users log planned payments (e.g. next month's rent); both limits catch typos like 2062 or 0202. |
 | D11 | **Note optional, max 200 characters.** | Enough for a description; keeps rows tidy. |
 | D12 | **Payment methods: Cash, UPI, Card, Other**, a fixed Postgres enum. | Reviewer added **Other** to the brief's three. A fixed list keeps filters simple. |
 | D13 | **Add/edit is a dialog (desktop) or bottom sheet (mobile)**, plus a deep-linkable `/expenses/$expenseId` page. | Fast entry from anywhere, and every expense still has a URL. |
@@ -34,7 +36,7 @@ except where noted below.
 | D25 | **Same-owner rule enforced in the database**: expense (`categoryId`, `userId`) → category (`id`, `userId`) composite foreign key. | Defence in depth: even a bug in a server function can't attach someone else's category. |
 | D26 | **Expense → category foreign key uses `NO ACTION`, not `RESTRICT`.** | Both block deleting a used category, but `NO ACTION` is checked at the end of the statement, so deleting a user (which cascades to categories and expenses together) doesn't fail. |
 | D27 | **Category uniqueness uses a stored `normalizedName`** (trimmed, lowercased) with a unique index. | Prisma can't declare an index on `lower(name)`; a stored column keeps it visible in the schema. |
-| D28 | **`amountPaise > 0` check constraint** added as hand-written SQL in the first migration. | Prisma can't express check constraints; the database should still refuse zero or negative amounts. |
+| D28 | **Check constraints `amountPaise > 0 AND amountPaise <= 1000000000` and `spentOn >= '2000-01-01'`** added as hand-written SQL in the first migration. | Prisma can't express check constraints; the database should still refuse amounts and dates the app would never accept. |
 | D29 | **IDs are cuids** for app tables; better-auth generates its own ids. | Matches better-auth's string ids; not guessable or sequential. |
 | D30 | **Prisma 7** (current stable, 7.10.x) with the `prisma-client` generator, `prisma.config.ts`, and the **Neon driver adapter** (`@prisma/adapter-neon`) at runtime with the pooled URL; migrations use the direct URL. | Prisma 7's recommended Neon setup. Prisma 8 is still a release candidate. |
 | D31 | **Theme (light/dark)** follows the system by default with a toggle in the header, saved in local storage. | Required in the mockups; costs little to keep in the app. |
@@ -43,6 +45,14 @@ except where noted below.
 | D34 | **Library versions are pinned by the mockups' `package-lock.json`**: React 19, Tailwind CSS 4, TanStack Router 1.170, TanStack Table 9, TanStack Form 1, zod 4, Recharts 3 (via shadcn Chart). The build phase starts from the same major versions. | Approved screens then port without API changes (TanStack Table 9's `useTable` / `tableFeatures` API differs from v8). |
 | D35 | **shadcn's `cn` helper comes from the `cn` package** (`src/lib/utils.ts` re-exports it), exactly as the current shadcn CLI generates it. | Don't hand-edit generated components; the real app gets the same output from the CLI. |
 | D36 | **Mockups use file-based routes with the same file names as the real app**, plus hash history (GitHub Pages) and two mockup-only routes (`/` index, `/database`). Mockup-only code lives in `src/mockup/`. | Route files and components port straight across; mock data and the state switcher are easy to drop. |
+| D37 | **Sign-in `redirect` goes through one `safeRedirect` helper**: the value must match `^/(?![/\\])` and `new URL(value, origin).origin` must equal the app's origin; otherwise `/dashboard`. | "Starts with `/`" also accepts `//evil.com` and `/\evil.com`, which browsers treat as other sites (an open redirect). Found in design review. |
+| D38 | **better-auth rate limits are stored in the database** (`rateLimit` table, `storage: "database"`). | The default in-memory store is per serverless instance on Vercel, so brute-force protection on sign-in would mostly be lost. One small row per IP and endpoint is cheap. |
+| D39 | **The better-auth CLI is `npx auth`** (the `auth` package, version-matched to better-auth 1.7); the auth tables in `schema.prisma` were generated with it. | `@better-auth/cli` stopped at 1.4. Generating rather than hand-writing keeps the schema exactly what better-auth expects. |
+| D40 | **Dashboard compares like for like**: this month so far vs the same days of last month, plus last month's full total. | Comparing a part month with a full month always looks like "less" early in the month, which is misleading. |
+| D41 | **The category filter is called `categoryId` everywhere** (URL, `listExpenses` input, docs). | One name means the route can pass its search params straight to the server function. |
+| D42 | **The add-expense form defaults to the last-used category**, returned by `listCategories` as `lastUsedCategoryId`. | Most people log several expenses of the same kind in a row; this saves a tap without another request. |
+| D43 | **"One Other per user" is a partial unique index in `schema.prisma`**, using Prisma 7's `partialIndexes` preview feature. | The database enforces the rule, and because Prisma knows about the index, later migrations won't try to drop it (they would if it were hand-written SQL). The feature is in preview; if it causes trouble, move the index to migration SQL. |
+| D44 | **Expense list index is (`userId`, `spentOn` desc, `createdAt` desc)**, with no separate `categoryId` index. | Matches the default sort exactly, so "5 most recent" and page 1 need no extra sort. The (`userId`, `categoryId`) index already covers the category-delete check. |
 
 ## Assumptions (tell us if any are wrong)
 

@@ -38,26 +38,32 @@ function DashboardPage() {
         }
       />
     )
-  else content = <DashboardContent />
+  else content = <DashboardContent noExpensesThisMonth={mock === 'empty-month'} />
 
   return (
     <>
       {content}
-      <MockStateSwitcher />
+      <MockStateSwitcher states={['data', 'loading', 'empty', 'empty-month', 'error']} />
     </>
   )
 }
 
-function DashboardContent() {
-  const d = getDashboard()
-  const diff = d.monthTotalPaise - d.lastMonthTotalPaise
-  const lastMonthName = d.lastMonthLabel.split(' ')[0]
+function DashboardContent({ noExpensesThisMonth }: { noExpensesThisMonth: boolean }) {
+  const d = getDashboard({ noExpensesThisMonth })
+  // Like for like: this month so far vs the same days of last month.
+  const diff = d.monthTotalPaise - d.lastMonthToDatePaise
+  const lastMonthName = d.lastMonth.label.split(' ')[0]
+  const lastDay = Number(d.lastMonthToDateTo.slice(8))
+  const lastMonthShort = formatDate(d.lastMonthToDateTo).split(' ')[1]
+  const sameDays = lastDay === 1 ? `1 ${lastMonthShort}` : `1–${lastDay} ${lastMonthShort}`
   return (
     <div className="grid gap-4 lg:grid-cols-5">
       <Card className="lg:col-span-5">
         <CardHeader>
           <CardDescription>This month · {d.month.label}</CardDescription>
-          <CardTitle className="text-3xl font-semibold tabular-nums sm:text-4xl">{formatINR(d.monthTotalPaise)}</CardTitle>
+          <CardTitle className="text-3xl font-semibold tabular-nums sm:text-4xl">
+            {formatINR(d.monthTotalPaise)}
+          </CardTitle>
           <CardAction>
             <Button variant="outline" size="sm" asChild>
               <Link to="/expenses" search={{ from: d.month.from, to: d.month.to }}>
@@ -73,9 +79,11 @@ function DashboardContent() {
             <ArrowUpRight className="size-4 text-rose-600" />
           )}
           <span>
-            {formatINR(Math.abs(diff))} {diff <= 0 ? 'less' : 'more'} than {lastMonthName} so far
+            {formatINR(Math.abs(diff))} {diff <= 0 ? 'less' : 'more'} than {sameDays}
           </span>
-          <span className="text-muted-foreground/70">· {lastMonthName} total {formatINR(d.lastMonthTotalPaise)}</span>
+          <span className="text-muted-foreground/70">
+            · {lastMonthName} total {formatINR(d.lastMonthTotalPaise)}
+          </span>
         </CardContent>
       </Card>
 
@@ -86,7 +94,11 @@ function DashboardContent() {
         </CardHeader>
         <CardContent>
           {d.byCategory.length === 0 ? (
-            <EmptyState icon={<ChartPie />} title="Nothing spent this month yet" description="Expenses you add this month will show up here." />
+            <EmptyState
+              icon={<ChartPie />}
+              title="Nothing spent this month yet"
+              description="Expenses you add this month will show up here."
+            />
           ) : (
             <div className="grid items-center gap-6 sm:grid-cols-2">
               <CategoryDonut data={d.byCategory} totalPaise={d.monthTotalPaise} />
@@ -95,10 +107,13 @@ function DashboardContent() {
                   <li key={category.id}>
                     <Link
                       to="/expenses"
-                      search={{ category: category.id, from: d.month.from, to: d.month.to }}
+                      search={{ categoryId: category.id, from: d.month.from, to: d.month.to }}
                       className="flex items-center gap-3 rounded-md px-2 py-1.5 text-sm hover:bg-muted"
                     >
-                      <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: CATEGORY_COLORS[category.color] }} />
+                      <span
+                        className="size-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: CATEGORY_COLORS[category.color] }}
+                      />
                       <span className="flex-1 truncate">{category.name}</span>
                       <span className="text-xs text-muted-foreground tabular-nums">{Math.round(share * 100)}%</span>
                       <span className="w-24 text-right font-medium tabular-nums">{formatINR(totalPaise)}</span>
@@ -176,15 +191,28 @@ function CategoryDonut({
       <PieChart>
         <ChartTooltip
           cursor={false}
-          content={<ChartTooltipContent hideLabel nameKey="key" formatter={(v, _n, item) => (
-            <div className="flex w-full items-center gap-2">
-              <span className="size-2.5 rounded-full" style={{ backgroundColor: item.payload.fill }} />
-              <span className="text-muted-foreground">{config[item.payload.key]?.label}</span>
-              <span className="ml-auto font-medium tabular-nums">{formatINR(Math.round(Number(v) * 100))}</span>
-            </div>
-          )} />}
+          content={
+            <ChartTooltipContent
+              hideLabel
+              nameKey="key"
+              formatter={(v, _n, item) => (
+                <div className="flex w-full items-center gap-2">
+                  <span className="size-2.5 rounded-full" style={{ backgroundColor: item.payload.fill }} />
+                  <span className="text-muted-foreground">{config[item.payload.key]?.label}</span>
+                  <span className="ml-auto font-medium tabular-nums">{formatINR(Math.round(Number(v) * 100))}</span>
+                </div>
+              )}
+            />
+          }
         />
-        <Pie data={chartData} dataKey="rupees" nameKey="key" innerRadius="62%" strokeWidth={2} stroke="var(--background)">
+        <Pie
+          data={chartData}
+          dataKey="rupees"
+          nameKey="key"
+          innerRadius="62%"
+          strokeWidth={2}
+          stroke="var(--background)"
+        >
           <Label
             content={({ viewBox }) => {
               if (!viewBox || !('cx' in viewBox)) return null

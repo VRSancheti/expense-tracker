@@ -20,7 +20,8 @@ export const Route = createFileRoute('/database')({
 
 // ---------- tiny markdown reader (only what database.md uses) ----------
 
-type Block = { kind: 'p'; text: string } | { kind: 'table'; head: string[]; rows: string[][] } | { kind: 'list'; items: string[] }
+type Block =
+  { kind: 'p'; text: string } | { kind: 'table'; head: string[]; rows: string[][] } | { kind: 'list'; items: string[] }
 type Section = { level: 2 | 3; title: string; blocks: Block[] }
 
 const erDiagram = /```mermaid\n([\s\S]*?)```/.exec(databaseMd)?.[1] ?? ''
@@ -45,7 +46,13 @@ function parseSections(md: string): Section[] {
       flush()
       const rows: string[][] = []
       while (i < lines.length && lines[i].startsWith('|')) {
-        if (!/^\|[\s|:-]+\|$/.test(lines[i])) rows.push(lines[i].slice(1, -1).split('|').map((c) => c.trim()))
+        if (!/^\|[\s|:-]+\|$/.test(lines[i]))
+          rows.push(
+            lines[i]
+              .slice(1, -1)
+              .split('|')
+              .map((c) => c.trim()),
+          )
         i++
       }
       i--
@@ -117,7 +124,14 @@ function DatabasePage() {
       </div>
       <nav className="flex flex-wrap gap-1.5">
         {tableSections.map((s) => (
-          <a key={s.title} href={`#table-${s.title}`} onClick={(e) => { e.preventDefault(); document.getElementById(`table-${s.title}`)?.scrollIntoView({ behavior: 'smooth' }) }}>
+          <a
+            key={s.title}
+            href={`#table-${s.title}`}
+            onClick={(e) => {
+              e.preventDefault()
+              document.getElementById(`table-${s.title}`)?.scrollIntoView({ behavior: 'smooth' })
+            }}
+          >
             <Badge variant="outline" className="font-mono">
               {s.title}
             </Badge>
@@ -128,7 +142,9 @@ function DatabasePage() {
       <Card>
         <CardHeader>
           <CardTitle>Diagram</CardTitle>
-          <CardDescription>Every table, its key fields and how they link. Use Zoom in to read the small print.</CardDescription>
+          <CardDescription>
+            Every table, its key fields and how they link. Use Zoom in to read the small print.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <Mermaid code={erDiagram} />
@@ -234,7 +250,11 @@ function Mermaid({ code }: { code: string }) {
     void (async () => {
       try {
         const { default: mermaid } = await import('mermaid')
-        mermaid.initialize({ startOnLoad: false, theme: resolvedTheme === 'dark' ? 'dark' : 'default', securityLevel: 'strict' })
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: resolvedTheme === 'dark' ? 'dark' : 'default',
+          securityLevel: 'strict',
+        })
         const out = await mermaid.render(`er-${id}-${resolvedTheme}`, code)
         if (!cancelled) setSvg(out.svg)
       } catch (e) {

@@ -39,6 +39,12 @@ erDiagram
     string value
     datetime expiresAt
   }
+  rateLimit {
+    string id PK
+    string key UK
+    int count
+    bigint lastRequest
+  }
   category {
     string id PK
     string userId FK
@@ -46,16 +52,17 @@ erDiagram
     string normalizedName "unique per user"
     string color
     string icon
-    boolean isFallback "the Other category"
+    boolean isFallback "the Other category, one per user"
   }
   expense {
     string id PK
     string userId FK
     string categoryId FK
-    int amountPaise "whole paise, > 0"
-    date spentOn "calendar date, no time"
+    int amountPaise "whole paise, 1 to 1 crore rupees"
+    date spentOn "calendar date, from 2000-01-01"
     enum paymentMethod "CASH, UPI, CARD, OTHER"
     string note "optional, max 200"
+    datetime createdAt "breaks ties on the same day"
   }
 ```
 
@@ -126,6 +133,19 @@ required by better-auth, so it exists from the start.
 | createdAt | date and time | When it was created. |
 | updatedAt | date and time | Last change. |
 
+### rateLimit
+
+Counts recent sign-in and sign-up attempts so repeated guessing is slowed down. Owned by
+better-auth (`rateLimit.storage: "database"`). It lives in the database rather than in memory
+because each Vercel instance has its own memory, so in-memory counts wouldn't add up.
+
+| Field | Type | Meaning |
+|---|---|---|
+| id | text, primary key | Random id. |
+| key | text, unique | What is being counted: the client's IP address plus the endpoint, e.g. sign-in. |
+| count | whole number | Requests in the current time window. |
+| lastRequest | big whole number | Time of the latest request, in milliseconds since 1970. |
+
 ### category
 
 A spending category that belongs to one user, e.g. "Groceries". Each user has their own list,
@@ -139,7 +159,7 @@ which starts with 9 defaults at sign-up.
 | normalizedName | text | The name trimmed and lowercased. Unique per user, so "Rent" and "rent " can't both exist. |
 | color | text | One of a fixed set of colour keys (see business rules). Used in the chart and badges. |
 | icon | text | One of a fixed set of lucide icon names (see business rules). |
-| isFallback | yes/no | "Yes" only for the user's **Other** category, which can't be deleted or renamed. |
+| isFallback | yes/no | "Yes" only for the user's **Other** category, which can't be deleted or renamed. The database allows only one per user. |
 | createdAt | date and time | When it was created. |
 | updatedAt | date and time | Last change. |
 
@@ -152,8 +172,8 @@ One money-out entry for one user.
 | id | text, primary key | Random id (cuid). |
 | userId | link to user | Owner. Users only ever see their own expenses. |
 | categoryId | link to category | The category; must belong to the same user. |
-| amountPaise | whole number | Amount in paise (₹1 = 100 paise). ₹1,250.50 is stored as 125050. Must be more than 0 and at most 1,00,00,00,000 (₹1 crore). |
-| spentOn | calendar date | The day the money was spent, with no time part, so it never shifts between time zones. |
+| amountPaise | whole number | Amount in paise (₹1 = 100 paise). ₹1,250.50 is stored as 125050. Must be more than 0 and at most 1,00,00,00,000 (₹1 crore); the database checks both. |
+| spentOn | calendar date | The day the money was spent, with no time part, so it never shifts between time zones. Not before 1 Jan 2000. |
 | paymentMethod | one of a fixed list | Cash, UPI, Card or Other. |
 | note | text, optional, max 200 characters | Free text, e.g. "Dinner at Saravana Bhavan". |
 | createdAt | date and time | When it was entered. Breaks ties between expenses on the same day. |
@@ -168,6 +188,7 @@ One money-out entry for one user.
 | A **category** with no expenses | It is deleted. | Nothing depends on it. |
 | The **Other** category | The app refuses (the database would allow it). | It is the safe place to move expenses to, so it must always exist. |
 | An **expense** | Only that row is deleted (hard delete, no undo). | Nothing depends on an expense. |
+| A **rateLimit** row | better-auth overwrites rows as time windows roll over. | Not linked to any user. |
 
 `NO ACTION` rather than `RESTRICT` on expense → category: `NO ACTION` is checked at the end of the
 statement, so deleting a whole user (which cascades to both categories and expenses at once)
@@ -181,11 +202,12 @@ still works, while deleting just a category that has expenses fails.
 | session | unique `token` | Every request looks the session up by its cookie token. |
 | session, account | `userId` | Find or delete a user's sessions and sign-in methods. |
 | verification | `identifier` | Look up one-time values by what they're for. |
+| rateLimit | unique `key` | Every sign-in or sign-up attempt looks up its counter by key. |
 | category | unique (`userId`, `normalizedName`) | Stops duplicate names per user, ignoring case and spaces. |
 | category | unique (`id`, `userId`) | Lets the expense table check that its category belongs to the same user (see business rules). |
-| expense | (`userId`, `spentOn` newest first) | Dashboard totals for this month, the 5 most recent, and the default Expenses list sort and date-range filter. |
-| expense | (`userId`, `categoryId`) | Spending by category, the category filter, and expense counts on the Categories page. |
-| expense | `categoryId` | Fast check when deleting a category ("does anything still use it?"). |
+| category | unique `userId` where `isFallback` is yes (partial index) | Guarantees each user has at most one Other category. |
+| expense | (`userId`, `spentOn` newest first, `createdAt` newest first) | Dashboard totals for this month, the 5 most recent and the default Expenses list order (newest date, then latest entered) can all be read straight from the index without extra sorting. Also serves the date-range filter. |
+| expense | (`userId`, `categoryId`) | Spending by category, the category filter, expense counts on the Categories page, and the check when deleting a category ("does anything still use it?"), which looks up (`categoryId`, `userId`). |
 
 Payment method and note search are not indexed: one person's expenses are a few thousand rows at
 most, so filtering them after the `userId` index is fast enough.
@@ -199,10 +221,13 @@ most, so filtering them after the `userId` index is fast enough.
    (`id`, `userId`) pair.
 3. **Money.** Amounts are whole paise in a 32-bit integer. The limit of ₹1 crore (1,00,00,00,000
    paise) fits comfortably. The app accepts up to 2 decimal places in rupees and converts to paise.
-   Amounts are shown as `₹1,23,456.00` (en-IN). A database check constraint `amountPaise > 0` is
-   added in the migration SQL, because Prisma can't express it in the schema.
+   Amounts are shown as `₹1,23,456.00` (en-IN). A database check constraint
+   `amountPaise > 0 AND amountPaise <= 1000000000` is added in the migration SQL, because Prisma
+   can't express check constraints in the schema.
 4. **Dates.** `spentOn` is a Postgres `date`. "Today" and "this month" are worked out in
-   Asia/Kolkata. Future dates are allowed up to 1 year after today.
+   Asia/Kolkata. Dates from 1 Jan 2000 up to 1 year after today are allowed. The lower limit
+   catches typos like 0202 and is also a database check constraint (`spentOn >= '2000-01-01'`);
+   the upper limit moves with today, so only the app checks it.
 5. **Categories.**
    - Names are 1 to 40 characters after trimming, and unique per user ignoring case.
    - `color` is one of: `orange`, `green`, `blue`, `pink`, `yellow`, `violet`, `red`, `cyan`,
@@ -211,7 +236,8 @@ most, so filtering them after the `userId` index is fast enough.
      `heart-pulse`, `clapperboard`, `circle-ellipsis`, `plane`, `graduation-cap`, `gift`,
      `fuel`, `smartphone`, `paw-print`, `dumbbell`.
    - Each user has exactly one category with `isFallback = yes` (**Other**). It is created at
-     sign-up and can't be deleted or renamed (colour and icon can change).
+     sign-up and can't be deleted or renamed (colour and icon can change). A partial unique index
+     stops a second one being created; the app stops it being deleted.
 6. **Payment methods** are a fixed list (Postgres enum `PaymentMethod`): `CASH`, `UPI`, `CARD`,
    `OTHER`, shown as Cash, UPI, Card, Other.
 7. **Notes** are optional, trimmed, at most 200 characters; an empty note is stored as empty (null).

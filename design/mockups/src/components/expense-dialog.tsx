@@ -1,5 +1,6 @@
+import { useLocation } from '@tanstack/react-router'
 import { Trash2 } from 'lucide-react'
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
 import { ExpenseForm } from '@/components/expense-form'
@@ -34,6 +35,9 @@ export function useExpenseDialog(): Ctx {
 export function ExpenseDialogProvider({ children }: { children: ReactNode }) {
   const isMobile = useIsMobile()
   const [open, setOpen] = useState(false)
+  // Close when the user navigates away (e.g. browser Back), since the app shell stays mounted.
+  const pathname = useLocation({ select: (l) => l.pathname })
+  useEffect(() => setOpen(false), [pathname])
   const [expense, setExpense] = useState<Expense | undefined>()
   const [formKey, setFormKey] = useState(0)
 
@@ -49,7 +53,9 @@ export function ExpenseDialogProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const title = expense ? 'Edit expense' : 'Add expense'
-  const description = expense ? `${formatINR(expense.amountPaise)} on ${formatDate(expense.spentOn)}` : 'Amounts are in Indian rupees.'
+  const description = expense
+    ? `${formatINR(expense.amountPaise)} on ${formatDate(expense.spentOn)}`
+    : 'Amounts are in Indian rupees.'
   const body = (
     <>
       <ExpenseForm key={formKey} expense={expense} onDone={() => setOpen(false)} onCancel={() => setOpen(false)} />

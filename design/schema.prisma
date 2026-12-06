@@ -4,16 +4,22 @@
 // - migrations use DIRECT_DATABASE_URL (Neon direct, non-pooled connection)
 // - the app connects at runtime through the Neon driver adapter with DATABASE_URL (pooled)
 //
-// better-auth owns User, Session, Account and Verification. Regenerate them with the
-// better-auth CLI (`npx @better-auth/cli generate`) and keep the extra relation fields
-// (categories, expenses) on User.
+// better-auth owns User, Session, Account, Verification and RateLimit. They were generated
+// with the better-auth CLI (`npx auth generate`, better-auth 1.7) with
+// `rateLimit: { storage: "database" }`. Regenerate them the same way and keep the extra
+// relation fields (categories, expenses) on User.
 //
-// Hand-written SQL added to the first migration (Prisma can't express it):
-//   ALTER TABLE "expense" ADD CONSTRAINT "expense_amountPaise_positive" CHECK ("amountPaise" > 0);
+// Hand-written SQL added to the first migration (Prisma can't express CHECK constraints):
+//   ALTER TABLE "expense" ADD CONSTRAINT "expense_amountPaise_range"
+//     CHECK ("amountPaise" > 0 AND "amountPaise" <= 1000000000);
+//   ALTER TABLE "expense" ADD CONSTRAINT "expense_spentOn_floor"
+//     CHECK ("spentOn" >= DATE '2000-01-01');
 
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  // Lets the schema declare the partial unique index "one Other category per user".
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
@@ -29,7 +35,7 @@ model User {
   emailVerified Boolean   @default(false)
   image         String?
   createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @default(now()) @updatedAt
+  updatedAt     DateTime  @updatedAt
   sessions      Session[]
   accounts      Account[]
 
@@ -83,10 +89,21 @@ model Verification {
   value      String
   expiresAt  DateTime
   createdAt  DateTime @default(now())
-  updatedAt  DateTime @default(now()) @updatedAt
+  updatedAt  DateTime @updatedAt
 
   @@index([identifier])
   @@map("verification")
+}
+
+// Sign-in / sign-up rate-limit counters, shared by every Vercel instance.
+model RateLimit {
+  id          String @id
+  key         String
+  count       Int
+  lastRequest BigInt
+
+  @@unique([key])
+  @@map("rateLimit")
 }
 
 // ---------- app tables ----------
@@ -120,6 +137,8 @@ model Category {
   @@unique([userId, normalizedName])
   // Target of the expense (categoryId, userId) foreign key: same-owner rule.
   @@unique([id, userId])
+  // Exactly one "Other" category per user.
+  @@unique([userId], map: "category_userId_fallback_key", where: raw("\"isFallback\""))
   @@map("category")
 }
 
@@ -131,9 +150,9 @@ model Expense {
   // NoAction (checked at end of statement): blocks deleting a category that still has
   // expenses, but still lets a user's cascade delete remove both.
   category      Category      @relation(fields: [categoryId, userId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction)
-  /// Whole paise, > 0 and <= 1_000_000_000 (₹1 crore). CHECK (> 0) is added in migration SQL.
+  /// Whole paise, > 0 and <= 1_000_000_000 (₹1 crore). CHECK added in migration SQL.
   amountPaise   Int
-  /// Calendar date, no time part.
+  /// Calendar date, no time part. On or after 2000-01-01 (CHECK in migration SQL).
   spentOn       DateTime      @db.Date
   paymentMethod PaymentMethod
   /// Optional, max 200 characters; empty is stored as null.
@@ -141,8 +160,7 @@ model Expense {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
-  @@index([userId, spentOn(sort: Desc)])
+  @@index([userId, spentOn(sort: Desc), createdAt(sort: Desc)])
   @@index([userId, categoryId])
-  @@index([categoryId])
   @@map("expense")
 }

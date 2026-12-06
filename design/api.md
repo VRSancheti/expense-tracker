@@ -34,8 +34,10 @@ const amountPaise = z.int().min(1).max(1_000_000_000) // ₹0.01 to ₹1 crore
 const note = z.string().trim().max(200).transform((s) => s || null).nullable()
 const categoryName = z.string().trim().min(1).max(40)
 
-// spentOn: valid date, not more than 1 year after today (IST)
-const spentOn = isoDate.refine(notMoreThanOneYearAhead, 'Date can be at most 1 year ahead')
+// spentOn: valid date, from 2000-01-01 to 1 year after today (IST)
+const spentOn = isoDate
+  .refine((d) => d >= '2000-01-01', "Date can't be before 1 Jan 2000")
+  .refine(notMoreThanOneYearAhead, 'Date can be at most 1 year ahead')
 ```
 
 ## Shared output types
@@ -69,20 +71,24 @@ type ExpenseDTO = {
 ## Dashboard
 
 ### `getDashboard`
-- **Input:** none (`z.object({})`). "This month" and "last month" are computed on the server in Asia/Kolkata.
+- **Input:** none (`z.object({})`). "This month", "last month" and "today" are computed on the server in Asia/Kolkata.
 - **Output:**
   ```ts
   {
-    month: { label: string; from: string; to: string }   // "December 2026", "2026-12-01", "2026-12-31"
-    monthTotalPaise: number
-    lastMonthTotalPaise: number
+    month: { label: string; from: string; to: string }      // "December 2026", "2026-12-01", "2026-12-31"
+    lastMonth: { label: string; from: string; to: string }  // "November 2026", "2026-11-01", "2026-11-30"
+    monthTotalPaise: number          // this month, 1st to today
+    lastMonthToDatePaise: number     // last month, 1st to the same day of the month (like-for-like)
+    lastMonthToDateTo: string        // that same day, e.g. "2026-11-06" (clamped to the month's last day,
+                                     // so 31 March compares with 1–28/29 February)
+    lastMonthTotalPaise: number      // all of last month
     byCategory: Array<{ category: CategoryDTO; totalPaise: number; share: number }> // highest first, this month only, share 0–1
     recent: ExpenseDTO[]                                 // 5 most recent: spentOn desc, createdAt desc
     hasAnyExpenses: boolean
   }
   ```
 - **Auth:** signed in; own data only.
-- **Tables:** `expense` (two `aggregate` sums, one `groupBy` by `categoryId`, one `findMany` take 5), `category`.
+- **Tables:** `expense` (three `aggregate` sums, one `groupBy` by `categoryId`, one `findMany` take 5), `category`.
 
 ## Expenses
 
@@ -92,7 +98,7 @@ type ExpenseDTO = {
   z.object({
     from: isoDate.optional(),
     to: isoDate.optional(),                 // inclusive; refine: from <= to
-    categoryId: id.optional(),
+    categoryId: id.optional(),              // same name as the `categoryId` URL search param
     method: paymentMethod.optional(),
     q: z.string().trim().max(100).optional(),   // case-insensitive "contains" on note
     sort: z.enum(['date', 'amount', 'category']).default('date'),
@@ -100,7 +106,9 @@ type ExpenseDTO = {
     page: z.int().min(1).default(1),
   })
   ```
-  Page size is fixed at 20 on the server. Ties are broken by `createdAt desc`, then `id`.
+  The input is exactly the `/expenses` URL search params (same names), so the route passes its
+  validated search straight through. Page size is fixed at 20 on the server. Ties are broken by
+  `createdAt desc`, then `id`.
 - **Output:**
   ```ts
   { rows: ExpenseDTO[]; page: number; pageSize: 20; totalCount: number; pageCount: number; sumPaise: number }
@@ -124,7 +132,7 @@ type ExpenseDTO = {
 - **Auth:** signed in. `categoryId` must be one of the user's categories, else `VALIDATION`
   ("Choose a category"). The database's composite foreign key enforces this too.
 - **Tables:** `category` (read), `expense` (insert).
-- **Invalidates:** `dashboard`, `expenses` queries.
+- **Invalidates:** `dashboard`, `expenses`, `categories` (counts, totals, last used).
 
 ### `updateExpense`
 - **Input:** `z.object({ id, amountPaise, spentOn, categoryId: id, paymentMethod, note: note.optional() })`
@@ -132,7 +140,7 @@ type ExpenseDTO = {
 - **Output:** `ExpenseDTO`
 - **Auth:** signed in; own expense and own category only.
 - **Tables:** `category` (read), `expense` (`updateMany where { id, userId }`, then read back; 0 rows → `NOT_FOUND`).
-- **Invalidates:** `dashboard`, `expenses`, `expense(id)`.
+- **Invalidates:** `dashboard`, `expenses`, `expense(id)`, `categories` (counts and totals).
 
 ### `deleteExpense`
 - **Input:** `z.object({ id })`
@@ -145,10 +153,17 @@ type ExpenseDTO = {
 
 ### `listCategories`
 - **Input:** none.
-- **Output:** `Array<CategoryDTO & { expenseCount: number; totalPaise: number }>`, A to Z by name with Other last.
+- **Output:**
+  ```ts
+  {
+    categories: Array<CategoryDTO & { expenseCount: number; totalPaise: number }> // A to Z, Other last
+    lastUsedCategoryId: string | null  // category of the most recently entered expense (createdAt desc);
+                                       // the add-expense form defaults to it, else to Other
+  }
+  ```
 - **Auth:** signed in; own data only. If the user has no categories at all (the sign-up hook
   failed), the defaults are created first.
-- **Tables:** `category`, `expense` (`groupBy categoryId` for counts and totals).
+- **Tables:** `category`, `expense` (`groupBy categoryId` for counts and totals, `findFirst` ordered by `createdAt desc` for `lastUsedCategoryId`).
 
 ### `createCategory`
 - **Input:** `z.object({ name: categoryName, color: categoryColor, icon: categoryIcon })`

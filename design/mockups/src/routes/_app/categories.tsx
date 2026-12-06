@@ -1,9 +1,10 @@
 import { useForm } from '@tanstack/react-form'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { Ellipsis, Pencil, Plus, Tags, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
+import { fieldErrors } from '@/components/field-errors'
 import { EmptyState, ErrorState } from '@/components/states'
 import {
   AlertDialog,
@@ -18,7 +19,14 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,20 +51,25 @@ import { formatINR } from '@/lib/format'
 import { categoryFormSchema } from '@/lib/schemas'
 import { cn } from '@/lib/utils'
 import { listCategories } from '@/mockup/data'
-import { MockStateSwitcher, useMockState } from '@/mockup/state'
+import { MockStateSwitcher, useMockState, useMockStateRef } from '@/mockup/state'
 
 export const Route = createFileRoute('/_app/categories')({
   staticData: { title: 'Categories' },
   component: CategoriesPage,
 })
 
-type Row = ReturnType<typeof listCategories>[number]
+type Row = ReturnType<typeof listCategories>['categories'][number]
 
 function CategoriesPage() {
   const mock = useMockState()
   const [editing, setEditing] = useState<Row | 'new' | null>(null)
   const [deleting, setDeleting] = useState<Row | null>(null)
-  const rows = listCategories()
+  const rows = listCategories().categories
+
+  // Mockup: "Name taken" opens New category with a name that already exists, showing the server's error.
+  useEffect(() => {
+    if (mock === 'duplicate-name') setEditing('new')
+  }, [mock])
 
   let body
   if (mock === 'loading') body = <ListSkeleton />
@@ -87,7 +100,7 @@ function CategoriesPage() {
               </span>
               <Link
                 to="/expenses"
-                search={{ category: c.id }}
+                search={{ categoryId: c.id }}
                 className="w-fit text-xs text-muted-foreground hover:text-foreground hover:underline"
               >
                 {c.expenseCount} {c.expenseCount === 1 ? 'expense' : 'expenses'}
@@ -131,35 +144,56 @@ function CategoriesPage() {
       </div>
       {body}
       <CategoryDialog
-        key={editing === 'new' ? 'new' : (editing?.id ?? 'closed')}
+        key={`${editing === 'new' ? 'new' : (editing?.id ?? 'closed')}-${mock}`}
         category={editing === 'new' ? undefined : (editing ?? undefined)}
+        existingNames={rows.map((r) => r.name)}
         open={editing !== null}
         onOpenChange={(o) => !o && setEditing(null)}
       />
-      <DeleteCategoryDialog category={deleting} others={rows.filter((r) => r.id !== deleting?.id)} onClose={() => setDeleting(null)} />
-      <MockStateSwitcher />
+      <DeleteCategoryDialog
+        category={deleting}
+        others={rows.filter((r) => r.id !== deleting?.id)}
+        onClose={() => setDeleting(null)}
+      />
+      <MockStateSwitcher states={['data', 'loading', 'empty', 'error', 'duplicate-name']} />
     </>
   )
 }
 
 function CategoryDialog({
   category,
+  existingNames,
   open,
   onOpenChange,
 }: {
   category?: Category
+  existingNames: string[]
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
+  const mock = useMockState()
+  const mockRef = useMockStateRef()
+  // Error returned by the server (CONFLICT), shown under the name field.
+  const [nameTaken, setNameTaken] = useState<string | null>(
+    mock === 'duplicate-name' && !category ? 'You already have a category called Rent.' : null,
+  )
   const form = useForm({
     defaultValues: {
-      name: category?.name ?? '',
+      name: category?.name ?? (mock === 'duplicate-name' ? 'Rent' : ''),
       color: category?.color ?? 'teal',
       icon: category?.icon ?? 'gift',
     },
     validators: { onSubmit: categoryFormSchema },
-    onSubmit: async () => {
+    onSubmit: async ({ value }) => {
+      setNameTaken(null)
       await new Promise((r) => setTimeout(r, 600))
+      // Mockup stand-in for the server's case-insensitive uniqueness check.
+      const name = value.name.trim()
+      const clash = existingNames.find((n) => n.toLowerCase() === name.toLowerCase() && n !== category?.name)
+      if (clash || mockRef.current === 'duplicate-name') {
+        setNameTaken(`You already have a category called ${clash ?? name}.`)
+        return
+      }
       toast.success(category ? 'Category updated' : 'Category created')
       onOpenChange(false)
     },
@@ -179,88 +213,111 @@ function CategoryDialog({
             void form.handleSubmit()
           }}
         >
-          <FieldGroup className="gap-5">
-            <form.Field name="name">
-              {(field) => {
-                const invalid = field.state.meta.isTouched && !field.state.meta.isValid
-                return (
-                  <Field data-invalid={invalid}>
-                    <FieldLabel htmlFor={field.name}>Name</FieldLabel>
-                    <Input
-                      id={field.name}
-                      value={field.state.value}
-                      onBlur={field.handleBlur}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      aria-invalid={invalid}
-                      placeholder="e.g. Pets"
-                      disabled={category?.isFallback}
-                      maxLength={40}
-                    />
-                    {category?.isFallback && <FieldDescription>The Other category can't be renamed.</FieldDescription>}
-                    {invalid && <FieldError errors={field.state.meta.errors} />}
-                  </Field>
-                )
-              }}
-            </form.Field>
-            <form.Field name="color">
-              {(field) => (
-                <Field>
-                  <FieldLabel>Colour</FieldLabel>
-                  <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Colour">
-                    {CATEGORY_COLOR_KEYS.map((key) => (
-                      <button
-                        key={key}
-                        type="button"
-                        role="radio"
-                        aria-checked={field.state.value === key}
-                        aria-label={key}
-                        onClick={() => field.handleChange(key)}
-                        className={cn(
-                          'size-8 rounded-full ring-offset-2 ring-offset-background transition',
-                          field.state.value === key && 'ring-2 ring-foreground',
-                        )}
-                        style={{ backgroundColor: CATEGORY_COLORS[key] }}
-                      />
-                    ))}
-                  </div>
-                </Field>
-              )}
-            </form.Field>
-            <form.Field name="icon">
-              {(field) => (
-                <Field>
-                  <FieldLabel>Icon</FieldLabel>
-                  <form.Subscribe selector={(s) => s.values.color}>
-                    {(color) => (
-                      <div className="grid grid-cols-8 gap-1.5" role="radiogroup" aria-label="Icon">
-                        {CATEGORY_ICON_KEYS.map((key) => {
-                          const Icon = CATEGORY_ICONS[key]
-                          const selected = field.state.value === key
-                          return (
+          <form.Subscribe selector={(s) => s.isSubmitting}>
+            {(isSubmitting) => (
+              // Disables every field while saving.
+              <fieldset disabled={isSubmitting} className="min-w-0">
+                <FieldGroup className="gap-5">
+                  <form.Field name="name">
+                    {(field) => {
+                      const { invalid, errors } = fieldErrors(field.state.meta, nameTaken)
+                      return (
+                        <Field data-invalid={invalid}>
+                          <FieldLabel htmlFor={field.name}>Name</FieldLabel>
+                          <Input
+                            id={field.name}
+                            value={field.state.value}
+                            onBlur={field.handleBlur}
+                            onChange={(e) => {
+                              setNameTaken(null)
+                              field.handleChange(e.target.value)
+                            }}
+                            aria-invalid={invalid}
+                            placeholder="e.g. Pets"
+                            disabled={category?.isFallback}
+                            maxLength={40}
+                          />
+                          {category?.isFallback && (
+                            <FieldDescription>The Other category can't be renamed.</FieldDescription>
+                          )}
+                          {invalid && <FieldError errors={errors} />}
+                        </Field>
+                      )
+                    }}
+                  </form.Field>
+                  <form.Field name="color">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel>Colour</FieldLabel>
+                        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Colour">
+                          {CATEGORY_COLOR_KEYS.map((key) => (
                             <button
                               key={key}
                               type="button"
                               role="radio"
-                              aria-checked={selected}
+                              aria-checked={field.state.value === key}
                               aria-label={key}
                               onClick={() => field.handleChange(key)}
                               className={cn(
-                                'flex aspect-square items-center justify-center rounded-md border transition hover:bg-muted',
-                                selected && 'border-transparent ring-2 ring-foreground',
+                                'size-8 rounded-full ring-offset-2 ring-offset-background transition',
+                                field.state.value === key && 'ring-2 ring-foreground',
                               )}
-                              style={selected ? { backgroundColor: `${CATEGORY_COLORS[color]}26`, color: CATEGORY_COLORS[color] } : undefined}
-                            >
-                              <Icon className="size-4" />
-                            </button>
-                          )
-                        })}
-                      </div>
+                              style={{ backgroundColor: CATEGORY_COLORS[key] }}
+                            />
+                          ))}
+                        </div>
+                      </Field>
                     )}
-                  </form.Subscribe>
-                </Field>
-              )}
-            </form.Field>
-          </FieldGroup>
+                  </form.Field>
+                  <form.Field name="icon">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel>Icon</FieldLabel>
+                        <form.Subscribe selector={(s) => s.values.color}>
+                          {(color) => (
+                            <div
+                              className="grid grid-cols-6 gap-1.5 sm:grid-cols-8"
+                              role="radiogroup"
+                              aria-label="Icon"
+                            >
+                              {CATEGORY_ICON_KEYS.map((key) => {
+                                const Icon = CATEGORY_ICONS[key]
+                                const selected = field.state.value === key
+                                return (
+                                  <button
+                                    key={key}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={selected}
+                                    aria-label={key}
+                                    onClick={() => field.handleChange(key)}
+                                    className={cn(
+                                      'flex aspect-square items-center justify-center rounded-md border transition hover:bg-muted',
+                                      selected && 'border-transparent ring-2 ring-foreground',
+                                    )}
+                                    style={
+                                      selected
+                                        ? {
+                                            backgroundColor: `${CATEGORY_COLORS[color]}26`,
+                                            color: CATEGORY_COLORS[color],
+                                          }
+                                        : undefined
+                                    }
+                                  >
+                                    <Icon className="size-4" />
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </form.Subscribe>
+                      </Field>
+                    )}
+                  </form.Field>
+                </FieldGroup>
+              </fieldset>
+            )}
+          </form.Subscribe>
         </form>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -280,7 +337,15 @@ function CategoryDialog({
   )
 }
 
-function DeleteCategoryDialog({ category, others, onClose }: { category: Row | null; others: Row[]; onClose: () => void }) {
+function DeleteCategoryDialog({
+  category,
+  others,
+  onClose,
+}: {
+  category: Row | null
+  others: Row[]
+  onClose: () => void
+}) {
   const fallback = others.find((o) => o.isFallback)
   const [target, setTarget] = useState<string | undefined>()
   const moveTo = target ?? fallback?.id
@@ -320,7 +385,11 @@ function DeleteCategoryDialog({ category, others, onClose }: { category: Row | n
             variant="destructive"
             onClick={() => {
               const name = others.find((o) => o.id === moveTo)?.name
-              toast.success(count ? `Moved ${count} expenses to ${name} and deleted “${category?.name}”` : `Deleted “${category?.name}”`)
+              toast.success(
+                count
+                  ? `Moved ${count} expenses to ${name} and deleted “${category?.name}”`
+                  : `Deleted “${category?.name}”`,
+              )
             }}
           >
             {count ? 'Move and delete' : 'Delete'}

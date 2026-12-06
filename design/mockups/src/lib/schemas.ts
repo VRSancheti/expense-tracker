@@ -7,12 +7,32 @@ import { addDays, rupeesToPaise, todayIST } from '@/lib/format'
 export const paymentMethodSchema = z.enum(PAYMENT_METHOD_KEYS)
 export const isoDateSchema = z.iso.date()
 export const MAX_AMOUNT_PAISE = 1_000_000_000 // ₹1 crore
+export const MIN_SPENT_ON = '2000-01-01'
+
+/** Amount typed in rupees. Reports only the first problem, so the user sees one message at a time. */
+export const amountInputSchema = z.string().superRefine((raw, ctx) => {
+  const v = raw.trim()
+  const fail = (message: string) => ctx.addIssue({ code: 'custom', message })
+  if (!v) return fail('Enter an amount')
+  const paise = rupeesToPaise(v)
+  if (paise === null) return fail('Enter an amount like 1250 or 1250.50')
+  if (paise <= 0) return fail('Amount must be more than ₹0')
+  if (paise > MAX_AMOUNT_PAISE) return fail('Amount can be at most ₹1,00,00,000')
+})
+
+/** Expense date: from 1 Jan 2000 to 1 year after today (IST). */
+export const spentOnSchema = z.string().superRefine((v, ctx) => {
+  const fail = (message: string) => ctx.addIssue({ code: 'custom', message })
+  if (!isoDateSchema.safeParse(v).success) return fail('Pick a date')
+  if (v < MIN_SPENT_ON) return fail("Date can't be before 1 Jan 2000")
+  if (v > addDays(todayIST(), 365)) return fail('Date can be at most 1 year ahead')
+})
 
 /** Search params for /expenses (validateSearch). */
 export const expensesSearchSchema = z.object({
   from: isoDateSchema.optional().catch(undefined),
   to: isoDateSchema.optional().catch(undefined),
-  category: z.string().optional().catch(undefined),
+  categoryId: z.string().optional().catch(undefined),
   method: paymentMethodSchema.optional().catch(undefined),
   q: z.string().trim().max(100).optional().catch(undefined),
   sort: z.enum(['date', 'amount', 'category']).optional().catch(undefined),
@@ -23,14 +43,8 @@ export type ExpensesSearch = z.infer<typeof expensesSearchSchema>
 
 /** The add/edit expense form (amount typed in rupees, converted to paise on submit). */
 export const expenseFormSchema = z.object({
-  amount: z
-    .string()
-    .trim()
-    .min(1, 'Enter an amount')
-    .refine((v) => rupeesToPaise(v) !== null, 'Enter an amount like 1250 or 1250.50')
-    .refine((v) => (rupeesToPaise(v) ?? 0) > 0, 'Amount must be more than ₹0')
-    .refine((v) => (rupeesToPaise(v) ?? 0) <= MAX_AMOUNT_PAISE, 'Amount can be at most ₹1,00,00,000'),
-  spentOn: isoDateSchema.refine((d) => d <= addDays(todayIST(), 365), 'Date can be at most 1 year ahead'),
+  amount: amountInputSchema,
+  spentOn: spentOnSchema,
   categoryId: z.string().min(1, 'Choose a category'),
   paymentMethod: paymentMethodSchema,
   note: z.string().max(200, 'Note can be at most 200 characters'),
@@ -49,14 +63,40 @@ export const signInSchema = z.object({
   password: z.string().min(1, 'Enter your password'),
 })
 
+const personNameSchema = z.string().trim().min(1, 'Enter your name').max(60, 'Name can be at most 60 characters')
+const newPasswordSchema = z
+  .string()
+  .min(8, 'Use at least 8 characters')
+  .max(128, 'Password can be at most 128 characters')
+
 export const signUpSchema = z
   .object({
-    name: z.string().trim().min(1, 'Enter your name').max(60),
+    name: personNameSchema,
     email: z.email('Enter a valid email'),
-    password: z.string().min(8, 'Use at least 8 characters').max(128),
+    password: newPasswordSchema,
     confirmPassword: z.string(),
   })
   .refine((v) => v.password === v.confirmPassword, {
     message: "Passwords don't match",
     path: ['confirmPassword'],
   })
+
+// ---------- Settings ----------
+
+export const profileSchema = z.object({ name: personNameSchema })
+
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Enter your current password'),
+    newPassword: newPasswordSchema,
+    confirmPassword: z.string(),
+    revokeOtherSessions: z.boolean(),
+  })
+  .refine((v) => v.newPassword === v.confirmPassword, {
+    message: "Passwords don't match",
+    path: ['confirmPassword'],
+  })
+
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1, 'Enter your password'),
+})

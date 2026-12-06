@@ -93,7 +93,9 @@ export function AppSidebar({ user }: { user: { name: string; email: string } }) 
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" className="w-(--radix-dropdown-menu-trigger-width)">
-                <DropdownMenuLabel className="text-xs text-muted-foreground">Signed in as {user.email}</DropdownMenuLabel>
+                <DropdownMenuLabel className="text-xs text-muted-foreground">
+                  Signed in as {user.email}
+                </DropdownMenuLabel>
                 <DropdownMenuItem onSelect={() => navigate({ to: '/settings' })}>
                   <Settings /> Settings
                 </DropdownMenuItem>

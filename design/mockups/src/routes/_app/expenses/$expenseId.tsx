@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { ArrowLeft, FileQuestion, Pencil } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { DeleteExpenseButton } from '@/components/expense-dialog'
 import { ExpenseForm } from '@/components/expense-form'
@@ -56,7 +56,7 @@ function ExpenseDetailPage() {
         </Button>
       </div>
       {body}
-      <MockStateSwitcher states={['data', 'loading', 'empty', 'error']} />
+      <MockStateSwitcher states={['data', 'loading', 'empty', 'error', 'save-error']} />
     </div>
   )
 }
@@ -64,6 +64,11 @@ function ExpenseDetailPage() {
 function ExpenseDetail({ expense: e }: { expense: Expense }) {
   const [editing, setEditing] = useState(false)
   const navigate = useNavigate()
+  const mock = useMockState()
+  // Mockup: "Save fails" opens the edit form with the save-failure alert showing.
+  useEffect(() => {
+    if (mock === 'save-error') setEditing(true)
+  }, [mock])
 
   if (editing) {
     return (

@@ -1,7 +1,20 @@
 import { createColumnHelper, FlexRender, tableFeatures, useTable } from '@tanstack/react-table'
 import { createFileRoute, Link, useNavigate, useRouter } from '@tanstack/react-router'
-import { ArrowDown, ArrowUp, ArrowUpDown, CalendarIcon, Ellipsis, FilterX, Pencil, Plus, ReceiptIndianRupee, Search, SearchX, Trash2 } from 'lucide-react'
-import { Fragment, useMemo, useState } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  CalendarIcon,
+  Ellipsis,
+  FilterX,
+  Pencil,
+  Plus,
+  ReceiptIndianRupee,
+  Search,
+  SearchX,
+  Trash2,
+} from 'lucide-react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import type { DateRange } from 'react-day-picker'
 
 import { DeleteExpenseButton, useExpenseDialog } from '@/components/expense-dialog'
@@ -30,11 +43,17 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { CategoryAvatar, CategoryBadge, PAYMENT_METHOD_KEYS, PAYMENT_METHODS, type PaymentMethod } from '@/lib/categories'
+import {
+  CategoryAvatar,
+  CategoryBadge,
+  PAYMENT_METHOD_KEYS,
+  PAYMENT_METHODS,
+  type PaymentMethod,
+} from '@/lib/categories'
 import { dateToIso, formatDate, formatINR, isoToDate, monthRange, todayIST } from '@/lib/format'
 import { expensesSearchSchema, type ExpensesSearch } from '@/lib/schemas'
 import { cn } from '@/lib/utils'
-import { categories, listExpenses, type Expense } from '@/mockup/data'
+import { categories, expenses, listExpenses, type Expense } from '@/mockup/data'
 import { MockStateSwitcher, useMockState } from '@/mockup/state'
 
 export const Route = createFileRoute('/_app/expenses/')({
@@ -58,9 +77,14 @@ function useSetSearch() {
 function ExpensesPage() {
   const search = Route.useSearch()
   const mock = useMockState()
-  const { openNew } = useExpenseDialog()
-  const hasFilters = Boolean(search.from || search.to || search.category || search.method || search.q)
+  const { openNew, openEdit } = useExpenseDialog()
+  const hasFilters = Boolean(search.from || search.to || search.categoryId || search.method || search.q)
   const result = listExpenses(search)
+
+  // Mockup: "Save fails" opens the edit dialog with the save-failure alert showing.
+  useEffect(() => {
+    if (mock === 'save-error') openEdit(expenses[0])
+  }, [mock, openEdit])
 
   let body
   if (mock === 'loading') body = <TableSkeleton />
@@ -85,7 +109,7 @@ function ExpensesPage() {
     <>
       <FilterBar search={search} hasFilters={hasFilters} />
       {body}
-      <MockStateSwitcher />
+      <MockStateSwitcher states={['data', 'loading', 'empty', 'error', 'save-error']} />
     </>
   )
 }
@@ -113,7 +137,10 @@ function FilterBar({ search, hasFilters }: { search: ExpensesSearch; hasFilters:
       </InputGroup>
       <div className="grid grid-cols-2 gap-2 md:flex">
         <DateRangeFilter from={search.from} to={search.to} onChange={(from, to) => setSearch({ from, to })} />
-        <Select value={search.category ?? 'all'} onValueChange={(v) => setSearch({ category: v === 'all' ? undefined : v })}>
+        <Select
+          value={search.categoryId ?? 'all'}
+          onValueChange={(v) => setSearch({ categoryId: v === 'all' ? undefined : v })}
+        >
           <SelectTrigger className="w-full md:w-44" aria-label="Category">
             <SelectValue />
           </SelectTrigger>
@@ -147,7 +174,7 @@ function FilterBar({ search, hasFilters }: { search: ExpensesSearch; hasFilters:
             variant="ghost"
             onClick={() => {
               setQ('')
-              setSearch({ from: undefined, to: undefined, category: undefined, method: undefined, q: undefined })
+              setSearch({ from: undefined, to: undefined, categoryId: undefined, method: undefined, q: undefined })
             }}
           >
             <FilterX /> Clear filters
@@ -185,11 +212,16 @@ function DateRangeFilter({
         : to
           ? `Until ${formatDate(to)}`
           : 'All dates'
-  const selected: DateRange | undefined = from ? { from: isoToDate(from), to: to ? isoToDate(to) : undefined } : undefined
+  const selected: DateRange | undefined = from
+    ? { from: isoToDate(from), to: to ? isoToDate(to) : undefined }
+    : undefined
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="outline" className={cn('w-full justify-start font-normal md:w-auto', !from && !to && 'text-muted-foreground')}>
+        <Button
+          variant="outline"
+          className={cn('w-full justify-start font-normal md:w-auto', !from && !to && 'text-muted-foreground')}
+        >
           <CalendarIcon />
           <span className="truncate">{label}</span>
         </Button>
@@ -269,7 +301,19 @@ function ExpensesResults({ result, search }: { result: Result; search: ExpensesS
   )
 }
 
-function SortButton({ label, sortKey, sort, dir, alignRight }: { label: string; sortKey: SortKey; sort: SortKey; dir: 'asc' | 'desc'; alignRight?: boolean }) {
+function SortButton({
+  label,
+  sortKey,
+  sort,
+  dir,
+  alignRight,
+}: {
+  label: string
+  sortKey: SortKey
+  sort: SortKey
+  dir: 'asc' | 'desc'
+  alignRight?: boolean
+}) {
   const setSearch = useSetSearch()
   const active = sort === sortKey
   const Icon = !active ? ArrowUpDown : dir === 'asc' ? ArrowUp : ArrowDown
@@ -303,7 +347,11 @@ function ExpensesTable({ rows, sort, dir }: { rows: Expense[]; sort: SortKey; di
         }),
         col.accessor('note', {
           header: 'Note',
-          cell: (info) => <span className="line-clamp-1 max-w-80">{info.getValue() ?? <span className="text-muted-foreground">—</span>}</span>,
+          cell: (info) => (
+            <span className="line-clamp-1 max-w-80">
+              {info.getValue() ?? <span className="text-muted-foreground">—</span>}
+            </span>
+          ),
         }),
         col.accessor('paymentMethod', {
           header: 'Method',
@@ -311,7 +359,9 @@ function ExpensesTable({ rows, sort, dir }: { rows: Expense[]; sort: SortKey; di
         }),
         col.accessor('amountPaise', {
           header: () => <SortButton label="Amount" sortKey="amount" sort={sort} dir={dir} alignRight />,
-          cell: (info) => <span className="block text-right font-medium tabular-nums">{formatINR(info.getValue())}</span>,
+          cell: (info) => (
+            <span className="block text-right font-medium tabular-nums">{formatINR(info.getValue())}</span>
+          ),
         }),
         col.display({
           id: 'actions',
@@ -343,7 +393,11 @@ function ExpensesTable({ rows, sort, dir }: { rows: Expense[]; sort: SortKey; di
               key={row.id}
               className="cursor-pointer"
               onClick={(e) => {
-                if ((e.target as HTMLElement).closest('button,[role=menu]')) return
+                // React passes clicks from portals (the row menu and its Delete dialog) up to this
+                // row even though they're drawn elsewhere in the page, so only react to clicks that
+                // really happened inside the row, and not on its buttons.
+                const target = e.target as HTMLElement
+                if (!e.currentTarget.contains(target) || target.closest('button,a,[role=menu]')) return
                 void navigate({ to: '/expenses/$expenseId', params: { expenseId: row.original.id } })
               }}
             >
@@ -510,7 +564,12 @@ function NoMatches() {
       title="No expenses match these filters"
       description="Try a wider date range or clear the filters."
       action={
-        <Button variant="outline" onClick={() => setSearch({ from: undefined, to: undefined, category: undefined, method: undefined, q: undefined })}>
+        <Button
+          variant="outline"
+          onClick={() =>
+            setSearch({ from: undefined, to: undefined, categoryId: undefined, method: undefined, q: undefined })
+          }
+        >
           <FilterX /> Clear filters
         </Button>
       }

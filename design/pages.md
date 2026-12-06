@@ -8,7 +8,7 @@
 ├── /sign-up          public (signed-in users are sent to /dashboard)
 └── (signed in only, app shell with sidebar)
     ├── /dashboard
-    ├── /expenses                 ?from&to&category&method&q&sort&dir&page
+    ├── /expenses                 ?from&to&categoryId&method&q&sort&dir&page
     │   └── /expenses/$expenseId
     ├── /categories
     └── /settings
@@ -52,8 +52,10 @@ button (mobile), page title, light/dark toggle, **Add expense** button (icon-onl
 
 **Loading, empty and error states, generally.** Loading shows skeletons in the shape of the
 content (not a full-page spinner). Errors show an inline alert with the message and a **Try
-again** button that refetches. Mutations show a spinner on the submit button and a toast on
-success or failure. In the mockups, a state switcher at the bottom of each screen shows each state.
+again** button that refetches. Mutations show a spinner on the submit button, disable the form's
+fields, and show a toast on success; a failed save shows an error inside the form, which keeps
+its values. In the mockups, a state switcher at the bottom of each screen shows every state the
+screen lists, including server-side form errors.
 
 ---
 
@@ -63,13 +65,16 @@ success or failure. In the mockups, a state switcher at the bottom of each scree
 - **Access:** Public. Signed-in users are redirected to `/dashboard`.
 - **Data shown:** Nothing from the database.
 - **Actions:** Enter email and password → **Sign in**. On success go to the `redirect` search
-  param if it's a same-site path, otherwise `/dashboard`. Link to **Create an account** (`/sign-up`).
+  param only if it passes `safeRedirect` (see `auth.md`): it must match `^/(?![/\\])` (so
+  `//evil.com` and `/\evil.com` are rejected), and `new URL(value, origin)` must have the app's
+  origin. Otherwise go to `/dashboard`. Link to **Create an account** (`/sign-up`).
 - **Validation:** Email must be a valid email; password required.
 - **States:**
   - Loading: not applicable (no data); while submitting, the button shows a spinner and the form is disabled.
   - Empty: not applicable.
   - Error: "Incorrect email or password." above the form (same message for unknown email, so
-    accounts can't be discovered). Network failure: "Couldn't reach the server. Try again."
+    accounts can't be discovered). Network failure: "Couldn't reach the server. Try again." above
+    the form. Too many attempts (rate limit): "Too many attempts. Wait a minute and try again."
 
 ## Sign up: `/sign-up`
 
@@ -79,26 +84,29 @@ success or failure. In the mockups, a state switcher at the bottom of each scree
 - **Actions:** Enter name, email, password, confirm password → **Create account**. On success the
   user is signed in, their 9 default categories exist, and they land on `/dashboard`. Link to
   **Sign in** instead.
-- **Validation:** Name 1 to 60 characters; valid email; password 8 to 128 characters; confirm must match.
+- **Validation:** Name 1 to 60 characters ("Name can be at most 60 characters"); valid email;
+  password 8 to 128 characters; confirm must match ("Passwords don't match").
 - **States:**
   - Loading: submitting state as on Sign in.
   - Empty: not applicable.
-  - Error: "An account with this email already exists." under the email field; other failures as
-    an alert above the form.
+  - Error: "An account with this email already exists." under the email field; other failures
+    (e.g. network) as an alert above the form.
 
 ## Dashboard: `/dashboard`
 
 - **Purpose:** See at a glance how much has been spent this month and where it went.
 - **Access:** Signed-in users; shows only their own data.
 - **Data shown** (one `getDashboard` call):
-  - **This month** total (e.g. "December 2026 · ₹48,215.00"), with last month's total and the
-    difference ("₹3,120.00 less than November").
+  - **This month** total so far (e.g. "December 2026 · ₹48,215.00"), compared like for like
+    with the same days of last month: "₹3,120.00 less than 1–6 Nov" (or "more than"), plus
+    "November total ₹68,491.35". If today's day of the month doesn't exist in last month (e.g.
+    31 March vs February), last month's whole month is used.
   - **Spending by category** for this month: donut chart in each category's colour, plus a list of
     categories with amount and share (%), highest first.
   - **Recent expenses**: the 5 most recent (by date, then entry time): category icon, note (or
     category name if no note), date, payment method, amount.
 - **Actions:** **Add expense** (header). Click a recent expense → `/expenses/$expenseId`.
-  **View all** → `/expenses`. Click a category in the list → `/expenses?category=<id>&from=<1st of month>&to=<last of month>`.
+  **View all** → `/expenses`. Click a category in the list → `/expenses?categoryId=<id>&from=<1st of month>&to=<last of month>`.
 - **States:**
   - Loading: skeleton cards for the total, the chart (circle) and 5 list rows.
   - Empty (no expenses at all): illustration-free empty card "No expenses yet" with an
@@ -111,9 +119,10 @@ success or failure. In the mockups, a state switcher at the bottom of each scree
 - **Purpose:** Find, review and manage all expenses.
 - **Access:** Signed-in users; only their own expenses.
 - **Search params** (zod, all optional, kept in the URL so the view can be shared and survives refresh):
-  `from`, `to` (`YYYY-MM-DD`, inclusive), `category` (category id), `method`
+  `from`, `to` (`YYYY-MM-DD`, inclusive), `categoryId`, `method`
   (`CASH | UPI | CARD | OTHER`), `q` (note text, max 100), `sort` (`date | amount | category`,
   default `date`), `dir` (`asc | desc`, default `desc`), `page` (≥ 1, default 1). Page size is 20.
+  These names are exactly the `listExpenses` input (see `api.md`).
 - **Data shown:**
   - Filter bar: date range picker (with presets: This month, Last month, Last 3 months, This year),
     category select, payment method select, note search box, **Clear filters**.
@@ -152,8 +161,9 @@ success or failure. In the mockups, a state switcher at the bottom of each scree
 
 - **Fields** (TanStack Form + zod):
   - **Amount** (₹), required, more than 0, at most ₹1,00,00,000, up to 2 decimals; numeric keyboard on mobile.
-  - **Date**, required, defaults to today (IST), date picker, at most 1 year ahead.
-  - **Category**, required, select of the user's categories (defaults to the last one used, else Other).
+  - **Date**, required, defaults to today (IST), date picker, from 1 Jan 2000 to 1 year ahead.
+  - **Category**, required, select of the user's categories. Defaults to the category of the most
+    recently entered expense (`lastUsedCategoryId` from `listCategories`), else Other.
   - **Payment method**, required, segmented control: Cash, UPI, Card, Other (default UPI).
   - **Note**, optional, max 200 characters, with a counter.
 - **Actions:** **Save** (create or update → toast "Expense added" / "Expense updated", close,
@@ -172,7 +182,7 @@ success or failure. In the mockups, a state switcher at the bottom of each scree
   - **Edit**: same dialog. For Other, name is read-only.
   - **Delete** (not offered for Other): if the category has no expenses, a simple confirm. If it
     has expenses: "Move 12 expenses to:" select (defaults to Other), then **Move and delete**.
-  - Click the expense count → `/expenses?category=<id>`.
+  - Click the expense count → `/expenses?categoryId=<id>`.
 - **Validation:** Name 1 to 40 characters, unique (ignoring case): "You already have a category called Rent."
 - **States:**
   - Loading: 6 skeleton rows.
@@ -185,17 +195,23 @@ success or failure. In the mockups, a state switcher at the bottom of each scree
 - **Purpose:** Manage the account.
 - **Access:** Signed-in users; their own account only.
 - **Data shown:** Name, email (read-only), member since.
-- **Actions:**
-  - **Profile**: change name → **Save**.
-  - **Password**: current password, new password, confirm → **Change password**. Option (checked
-    by default) "Sign out of other devices".
+- **Actions** (each form uses TanStack Form + zod; the button shows a spinner and the fields are
+  disabled while saving):
+  - **Profile**: change name (1 to 60 characters) → **Save**.
+  - **Password**: current password (required), new password (8 to 128 characters), confirm (must
+    match: "Passwords don't match") → **Change password**. Option (checked by default) "Sign out
+    of other devices".
   - **Sessions**: **Sign out of all other devices**.
   - **Danger zone**: **Delete account**, a confirm dialog that requires typing the password;
-    deletes the user and all their categories and expenses, then goes to `/sign-in`.
+    deletes the user and all their categories and expenses, then goes to `/sign-in`. A wrong
+    password shows "Password is incorrect." under the field and keeps the dialog open.
 - **States:**
   - Loading: skeleton of the profile card.
   - Empty: not applicable.
-  - Error: alert with **Try again**; each form shows its own errors (e.g. "Current password is incorrect.").
+  - Error (loading the account): alert with **Try again**.
+  - Save errors from the server appear under the field they're about: "Current password is
+    incorrect." (Password), "Password is incorrect." (Delete account); other failures as an alert
+    inside that form's card.
 
 ## Not found (root `notFoundComponent`)
 

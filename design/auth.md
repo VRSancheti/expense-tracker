@@ -7,8 +7,9 @@
   `src/routes/api/auth/$.ts` (`/api/auth/*`), following better-auth's TanStack Start guide and
   using its `tanstackStartCookies` plugin so cookies set inside server functions reach the browser.
 - The React side uses `createAuthClient` from `better-auth/react` (`src/lib/auth-client.ts`).
-- Tables `user`, `session`, `account`, `verification` are generated with the better-auth CLI
-  (see `database.md`).
+- Tables `user`, `session`, `account`, `verification` and `rateLimit` are generated with the
+  better-auth CLI, `npx auth generate` (the `auth` package, which matches better-auth 1.7); see
+  `database.md`.
 
 ## Sign-in methods
 
@@ -18,8 +19,12 @@
 - **No email verification** (`requireEmailVerification: false`). Users can use the app straight away.
 - **No password reset by email** for now (no mail provider). See `decisions.md`.
 - Sign-in failures return one generic message ("Incorrect email or password.").
-- better-auth's built-in rate limiting stays on (its defaults, which are stricter for the sign-in
-  and sign-up endpoints).
+- **Rate limiting** uses better-auth's built-in limiter with
+  `rateLimit: { enabled: true, storage: "database" }`. Its default in-memory store doesn't work on
+  Vercel: each serverless instance keeps its own counts, so an attacker spread across instances
+  would barely be slowed down. Storing counters in the `rateLimit` table makes every instance share
+  them. The defaults stay as they are: 100 requests per 10 seconds generally, and stricter limits
+  on the sign-in and sign-up endpoints (3 per 10 seconds per IP address).
 
 ## Sessions
 
@@ -37,8 +42,15 @@
      The session (user id, name, email) goes into route context for child routes.
    - `_auth.tsx` (sign-in, sign-up): session present → redirect to `/dashboard`.
    - `index.tsx` (`/`): redirect to `/dashboard` or `/sign-in`.
-   - The `redirect` search param is only followed if it is a relative path starting with `/`
-     (prevents open redirects).
+   - The `redirect` search param is only followed if it is a **same-site path** (prevents open
+     redirects), checked by one shared helper, `safeRedirect(value)`:
+     1. It must match `^/(?![/\\])`: it starts with exactly one `/`, not followed by another `/` or
+        a `\`. This rejects `https://evil.com`, `//evil.com` and `/\evil.com`, which browsers
+        treat as other sites.
+     2. It is then parsed with `new URL(value, window.location.origin)` (on the server, the app's
+        `BETTER_AUTH_URL`), and the parsed URL's `origin` must equal the app's origin.
+     3. If either check fails, or the value is missing, the user goes to `/dashboard` instead.
+     The helper returns `pathname + search + hash` of the parsed URL, never the raw value.
 2. **Server functions** (the real security boundary): every app server function uses one shared
    middleware, `authMiddleware`, which reads the session from the request headers with
    `auth.api.getSession({ headers })`. No session → throws a 401 error. The user id is passed to
